@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RelayGuard — TrueForge Runtime</title>
+    <script src="./vendor/tailwindcss.js"></script>
+    <script src="./vendor/react.min.js"></script>
+    <script src="./vendor/react-dom.min.js"></script>
+    <script>window.react = window.React;</script>
+    <script src="./vendor/lucide-react.min.js"></script>
+    <script src="./vendor/babel.min.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      (async function () {
+        try {
+          const res = await fetch('./app.jsx');
+          if (!res.ok) throw new Error('Failed to load ./app.jsx: ' + res.status);
+          let src = await res.text();
+          src = src
+            .replace(/import\s+React,\s*\{([^}]+)\}\s*from\s*['"]react['"];?/m, 'const {$1} = React;')
+            .replace(/import\s*\{([\s\S]*?)\}\s*from\s*['"]lucide-react['"];?/m, 'const {$1} = LucideReact;')
+            .replace(/export\s+default\s+function\s+App\s*\(/m, 'function App(');
+          src += '\nReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));';
+          const compiled = Babel.transform(src, { presets: ['react'] }).code;
+          new Function(compiled)();
+        } catch (err) {
+          document.getElementById('root').innerHTML =
+            '<pre style="padding:24px;color:#b91c1c;font-family:monospace;">' +
+            String(err && err.stack ? err.stack : err) +
+            '</pre>';
+          console.error(err);
+        }
+      })();
+    </script>
+  </body>
+</html>
