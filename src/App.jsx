@@ -27,7 +27,10 @@ import {
   Cpu,
   Download,
   Check,
-  Database
+  Database,
+  Menu,
+  X,
+  Info
 } from 'lucide-react';
 
 // ============================================================================
@@ -46,7 +49,7 @@ const PERSONAS = [
     clearance: 2,
     department: 'Product Engineering',
     manager: 'Priya Nair',
-    ringColor: 'border-[#7C3AED]',
+    ringColor: 'border-[#7C3AED] ring-[#7C3AED]/40',
     bgPastel: 'bg-[#EDE9FE] text-[#6D28D9]',
     existingGroups: ['okta-eng-core', 'github-org-read', 'slack-engineering']
   },
@@ -61,7 +64,7 @@ const PERSONAS = [
     clearance: 3,
     department: 'Product Engineering',
     manager: 'Director of Eng',
-    ringColor: 'border-[#10B981]',
+    ringColor: 'border-[#10B981] ring-[#10B981]/40',
     bgPastel: 'bg-[#D1FAE5] text-[#047857]',
     existingGroups: ['okta-eng-managers', 'figma-team-admins', 'jira-project-admins']
   },
@@ -76,7 +79,7 @@ const PERSONAS = [
     clearance: 5,
     department: 'Enterprise Security & IT',
     manager: 'CISO',
-    ringColor: 'border-[#F43F5E]',
+    ringColor: 'border-[#F43F5E] ring-[#F43F5E]/40',
     bgPastel: 'bg-[#FFE4E6] text-[#E11D48]',
     existingGroups: ['okta-super-admins', 'aws-sec-approvers', 'relayguard-policy-owners']
   }
@@ -183,7 +186,7 @@ const INITIAL_REQUESTS = [
     requesterDept: 'Product Engineering',
     tool: 'AWS S3 Production (JIT-24H)',
     badgeText: 'JIT-24H',
-    badgeStyle: 'bg-[#ECFDF5] text-[#059669]',
+    badgeStyle: 'bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]/60',
     scope: 's3:GetObject on analytics-prod-logs/* (24h)',
     justification: 'Investigating checkout webhook latency spike for INC-412.',
     policyId: 'POL-JIT-208',
@@ -217,7 +220,7 @@ const INITIAL_REQUESTS = [
     requesterDept: 'Product Engineering',
     tool: 'Figma Pro Enterprise',
     badgeText: 'STANDARD',
-    badgeStyle: 'bg-[#EEF2FF] text-[#4F46E5]',
+    badgeStyle: 'bg-[#EEF2FF] text-[#4F46E5] border border-[#C7D2FE]/60',
     scope: 'Editor Seat (Design Systems Team)',
     justification: 'Collaborating on Q4 mobile checkout components.',
     policyId: 'POL-IT-104',
@@ -310,6 +313,59 @@ const WEEKLY_DATA = [
 ];
 
 // ============================================================================
+// UI HELPERS
+// ============================================================================
+
+/** Render inline **bold** and `code` tokens cleanly in Copilot message bubbles. */
+function renderFormattedText(text) {
+  const parts = String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <strong key={idx} className="font-semibold text-[#18181B]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-white border border-[#E4E4E7] font-mono text-[11.5px] text-[#4F46E5]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+/** Build SVG line and area path from an array of sparkline values. */
+function buildSparklinePaths(values, width = 96, height = 32) {
+  const pts = Array.isArray(values) && values.length > 1 ? values : [20, 40, 35, 60];
+  const min = Math.min(...pts);
+  const max = Math.max(...pts);
+  const range = max - min || 1;
+  const padX = 4;
+  const padY = 4;
+  const usableW = width - padX * 2;
+  const usableH = height - padY * 2;
+
+  const coords = pts.map((val, i) => {
+    const x = padX + (i / (pts.length - 1)) * usableW;
+    const y = padY + usableH - ((val - min) / range) * usableH;
+    return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+  });
+
+  const line = coords
+    .map(([x, y], i) => `${i === 0 ? 'M' : 'L'} ${x} ${y}`)
+    .join(' ');
+  const area = `${line} L ${coords[coords.length - 1][0]} ${height} L ${coords[0][0]} ${height} Z`;
+  return { line, area, last: coords[coords.length - 1] };
+}
+
+// ============================================================================
 // MAIN APPLICATION COMPONENT: RELAYGUARD (TRUEFORGE RUNTIME)
 // ============================================================================
 
@@ -323,11 +379,13 @@ export default function App() {
   const [logFilter, setLogFilter] = useState('ALL');
   const [selectedRbacNode, setSelectedRbacNode] = useState('relayguard');
   const [hoveredDay, setHoveredDay] = useState(null);
+  const [hoveredOutcome, setHoveredOutcome] = useState(null);
   const [showSandboxDiff, setShowSandboxDiff] = useState(true);
   const [evidenceModalItem, setEvidenceModalItem] = useState(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedText, setLastSyncedText] = useState('Just now');
   const [banner, setBanner] = useState(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Agent Copilot State
   const [chatInput, setChatInput] = useState('');
@@ -388,6 +446,25 @@ export default function App() {
       );
     }, 1000);
     return () => clearInterval(timer);
+  }, []);
+
+  // Auto-scroll Copilot stream when new messages arrive
+  useEffect(() => {
+    if (messages.length > 1 && activeTab === 'copilot') {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [messages.length, activeTab]);
+
+  // Escape key closes modal or mobile drawer
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setEvidenceModalItem(null);
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   const formatTtl = (secs) => {
@@ -527,7 +604,7 @@ export default function App() {
         requesterDept: currentUser.department,
         tool: 'Jira Software Admin',
         badgeText: 'STANDARD',
-        badgeStyle: 'bg-[#EEF2FF] text-[#4F46E5]',
+        badgeStyle: 'bg-[#EEF2FF] text-[#4F46E5] border border-[#C7D2FE]/60',
         scope: `Project Admin (${text})`,
         justification: text,
         policyId: 'POL-IT-104',
@@ -776,7 +853,7 @@ export default function App() {
         requesterDept: currentUser.department,
         tool: 'AWS S3 Production (JIT-24H)',
         badgeText: 'JIT-24H',
-        badgeStyle: 'bg-[#ECFDF5] text-[#059669]',
+        badgeStyle: 'bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]/60',
         scope: 's3:GetObject on analytics-prod-logs/* (24h)',
         justification: text,
         policyId: 'POL-JIT-208',
@@ -855,7 +932,7 @@ export default function App() {
       requesterDept: currentUser.department,
       tool: toolLabel,
       badgeText: 'STANDARD',
-      badgeStyle: 'bg-[#EEF2FF] text-[#4F46E5]',
+      badgeStyle: 'bg-[#EEF2FF] text-[#4F46E5] border border-[#C7D2FE]/60',
       scope: 'Team Editor Seat',
       justification: text,
       policyId: 'POL-IT-104',
@@ -935,7 +1012,7 @@ export default function App() {
       );
       triggerBanner(
         'Self-Approval Blocked (POL-RBAC-001)',
-        'Switch to an authorized manager or IT admin persona in the top-right switcher.',
+        'Switch to an authorized manager or IT admin persona in the persona switcher.',
         'error'
       );
       return;
@@ -1049,6 +1126,22 @@ export default function App() {
   const totalOutcomeCount = provisionedCount + pendingCount + blockedCount + expiredCount;
   const priorityReq = pendingRequests[0] || requests[0];
 
+  const navItems = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'copilot', label: 'Agent Copilot', icon: Bot, badge: 'AI', badgeStyle: 'bg-[#EEF2FF] text-[#4F46E5]' },
+    {
+      id: 'approvals',
+      label: 'Approvals Queue',
+      icon: CheckCircle2,
+      badge: pendingCount > 0 ? String(pendingCount) : null,
+      badgeStyle: 'bg-[#FEF3C7] text-[#B45309]'
+    },
+    { id: 'policies', label: 'Policy Vault', icon: BookOpen },
+    { id: 'audit', label: 'Audit Ledger', icon: History },
+    { id: 'rbac', label: 'RBAC Matrix', icon: Users },
+    { id: 'runtime', label: 'Runtime Config', icon: Sliders }
+  ];
+
   // Donut Chart Geometry Helper
   const buildDonutSegments = () => {
     const items = [
@@ -1071,21 +1164,45 @@ export default function App() {
   };
 
   const donutSegments = buildDonutSegments();
+  const prioritySparkline = priorityReq ? buildSparklinePaths(priorityReq.sparkline) : null;
 
-  // ============================================================================
-  // RENDER
-  // ============================================================================
+  // Shared Persona Switcher Pills (used in mobile topbar & desktop right rail)
+  const renderPersonaSwitcher = (compact = false) => (
+    <div className="flex items-center gap-1 bg-[#FAF9F8] p-1 rounded-full border border-[#E7E5E4] shadow-inner">
+      {PERSONAS.map((persona) => {
+        const selected = persona.id === currentUserId;
+        return (
+          <button
+            key={persona.id}
+            onClick={() => {
+              setCurrentUserId(persona.id);
+              triggerBanner(
+                `Active Persona: ${persona.name}`,
+                `${persona.sessionLabel} (Clearance L${persona.clearance})`,
+                'info'
+              );
+            }}
+            title={`${persona.name} — ${persona.sessionLabel}`}
+            aria-label={`Switch to ${persona.name} (${persona.sessionLabel})`}
+            className={`${compact ? 'w-7 h-7 text-[11px]' : 'w-8 h-8 text-xs'} rounded-full font-bold flex items-center justify-center transition-all ${
+              persona.bgPastel
+            } ${selected ? `ring-2 ring-offset-1 ${persona.ringColor} shadow-sm scale-105` : 'opacity-70 hover:opacity-100'}`}
+          >
+            {persona.initials}
+          </button>
+        );
+      })}
+    </div>
+  );
 
-  return (
-    <div className="min-h-screen bg-[#FAF9F8] text-[#18181B] font-sans flex flex-col lg:flex-row selection:bg-[#EDE9FE] selection:text-[#6D28D9]">
-      {/* =====================================================================
-          COLUMN 1: LEFT NAVIGATION & TRUEFORGE RUNTIME RAIL
-      ===================================================================== */}
-      <aside className="w-full lg:w-[256px] bg-white border-b lg:border-b-0 lg:border-r border-[#EBEAE8] px-5 py-6 flex flex-col justify-between shrink-0">
-        <div>
-          {/* Brand Logo */}
-          <div className="flex items-center gap-3 px-2 mb-8">
-            <div className="w-10 h-10 rounded-xl bg-[#1E293B] text-white flex items-center justify-center shadow-sm">
+  // Shared Left Rail Content (used in desktop aside & mobile slide-over drawer)
+  const renderNavigationRail = (onSelectTab) => (
+    <div className="flex flex-col justify-between h-full">
+      <div>
+        {/* Brand Logo */}
+        <div className="flex items-center justify-between px-2 mb-7">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#1E293B] to-[#0F172A] text-white flex items-center justify-center shadow-sm">
               <Shield className="w-5 h-5" />
             </div>
             <div>
@@ -1095,122 +1212,230 @@ export default function App() {
               <div className="text-[11px] font-medium text-[#71717A]">TrueForge Runtime</div>
             </div>
           </div>
-
-          {/* Primary Navigation */}
-          <nav className="space-y-1.5">
-            {[
-              { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-              { id: 'copilot', label: 'Agent Copilot', icon: Bot, badge: 'AI', badgeStyle: 'bg-[#EEF2FF] text-[#4F46E5]' },
-              {
-                id: 'approvals',
-                label: 'Approvals Queue',
-                icon: CheckCircle2,
-                badge: pendingCount > 0 ? String(pendingCount) : null,
-                badgeStyle: 'bg-[#F4F4F5] text-[#52525B]'
-              },
-              { id: 'policies', label: 'Policy Vault', icon: BookOpen },
-              { id: 'audit', label: 'Audit Ledger', icon: History },
-              { id: 'rbac', label: 'RBAC Matrix', icon: Users },
-              { id: 'runtime', label: 'Runtime Config', icon: Sliders }
-            ].map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13.5px] font-medium transition-all ${
-                    isActive
-                      ? 'bg-[#F4F4F5] text-[#18181B] font-semibold'
-                      : 'text-[#71717A] hover:text-[#18181B] hover:bg-[#FAF9F8]'
-                  }`}
-                >
-                  <span className="flex items-center gap-3">
-                    <Icon className={`w-[18px] h-[18px] ${isActive ? 'text-[#18181B]' : 'text-[#71717A]'}`} />
-                    <span>{item.label}</span>
-                  </span>
-                  {item.badge && (
-                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${item.badgeStyle}`}>
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Bottom TrueForge Runtime Connector Card */}
-        <div className="mt-8 bg-white border border-[#EBEAE8] rounded-[20px] p-4 shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-[#10B981]" />
-              <span className="text-xs font-bold text-[#18181B]">TrueForge Runtime</span>
-            </div>
+          {mobileNavOpen && (
             <button
-              onClick={() => setActiveTab('runtime')}
-              className="text-[11px] font-semibold text-[#4F46E5] hover:underline"
+              onClick={() => setMobileNavOpen(false)}
+              className="xl:hidden p-1.5 rounded-lg text-[#71717A] hover:text-[#18181B] hover:bg-[#F4F4F5]"
+              aria-label="Close menu"
             >
-              SKILL.md
+              <X className="w-4 h-4" />
             </button>
-          </div>
+          )}
+        </div>
 
-          <div className="flex flex-wrap gap-1.5 mb-3.5">
-            <span className="px-2.5 py-1 rounded-full bg-[#ECFDF5] text-[#059669] text-[10.5px] font-semibold">
-              mcp-okta
-            </span>
-            <span className="px-2.5 py-1 rounded-full bg-[#EEF2FF] text-[#4F46E5] text-[10.5px] font-semibold">
-              mcp-aws-iam
-            </span>
-            <span className="px-2.5 py-1 rounded-full bg-[#F3E8FF] text-[#7E22CE] text-[10.5px] font-semibold">
-              Daytona
-            </span>
-          </div>
+        {/* Primary Navigation */}
+        <nav className="space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  setActiveTab(item.id);
+                  if (onSelectTab) onSelectTab();
+                }}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13.5px] font-medium transition-all ${
+                  isActive
+                    ? 'bg-[#18181B] text-white font-semibold shadow-sm'
+                    : 'text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5]/70'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Icon className={`w-[18px] h-[18px] ${isActive ? 'text-white' : 'text-[#71717A]'}`} />
+                  <span>{item.label}</span>
+                </span>
+                {item.badge && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
+                      isActive ? 'bg-white/20 text-white' : item.badgeStyle
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
 
+      {/* Bottom TrueForge Runtime Connector Card */}
+      <div className="mt-7 bg-[#FAF9F8] border border-[#E7E5E4] rounded-[20px] p-4 shadow-[0_1px_3px_rgba(0,0,0,0.02)]">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
+            <span className="text-xs font-bold text-[#18181B]">TrueForge Runtime</span>
+          </div>
           <button
-            onClick={handleSyncConnectors}
-            className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#FAF9F8] border border-[#E4E4E7] text-xs font-semibold text-[#18181B] flex items-center justify-center gap-1.5 transition-colors"
+            onClick={() => {
+              setActiveTab('runtime');
+              if (onSelectTab) onSelectTab();
+            }}
+            className="text-[11px] font-semibold text-[#4F46E5] hover:underline"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-[#4F46E5]' : ''}`} />
-            <span>{isSyncing ? 'Syncing MCP...' : 'Sync Connectors'}</span>
+            SKILL.md
           </button>
+        </div>
 
-          <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-[#71717A]">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
-            <span>Synced: {lastSyncedText}</span>
+        <div className="flex flex-wrap gap-1.5 mb-3.5">
+          <span className="px-2.5 py-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0]/60 text-[#059669] text-[10.5px] font-semibold">
+            mcp-okta
+          </span>
+          <span className="px-2.5 py-1 rounded-full bg-[#EEF2FF] border border-[#C7D2FE]/60 text-[#4F46E5] text-[10.5px] font-semibold">
+            mcp-aws-iam
+          </span>
+          <span className="px-2.5 py-1 rounded-full bg-[#F3E8FF] border border-[#E9D5FF] text-[#7E22CE] text-[10.5px] font-semibold">
+            Daytona
+          </span>
+        </div>
+
+        <button
+          onClick={handleSyncConnectors}
+          className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#F4F4F5] border border-[#E4E4E7] text-xs font-semibold text-[#18181B] flex items-center justify-center gap-1.5 transition-colors shadow-sm"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-[#4F46E5]' : ''}`} />
+          <span>{isSyncing ? 'Syncing MCP...' : 'Sync Connectors'}</span>
+        </button>
+
+        <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-[#71717A]">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
+          <span>Synced: {lastSyncedText}</span>
+        </div>
+      </div>
+    </div>
+  );
+
+  // ============================================================================
+  // RENDER
+  // ============================================================================
+
+  return (
+    <div className="min-h-screen bg-[#FAF9F8] text-[#18181B] font-sans flex flex-col xl:flex-row selection:bg-[#EDE9FE] selection:text-[#6D28D9] overflow-x-clip">
+      {/* =====================================================================
+          MOBILE / TABLET STICKY TOP BAR & HORIZONTAL NAV STRIP (<xl)
+      ===================================================================== */}
+      <div className="xl:hidden sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E7E5E4]">
+        <div className="flex items-center justify-between px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => setMobileNavOpen(true)}
+              className="p-2 rounded-xl border border-[#E4E4E7] bg-[#FAF9F8] text-[#18181B] hover:bg-[#F4F4F5]"
+              aria-label="Open navigation menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#1E293B] to-[#0F172A] text-white flex items-center justify-center">
+              <Shield className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="font-bold text-sm tracking-tight text-[#18181B] leading-none">
+                RelayGuard
+              </div>
+              <div className="text-[10px] font-medium text-[#71717A] mt-0.5">
+                {currentUser.sessionLabel}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {renderPersonaSwitcher(true)}
           </div>
         </div>
+
+        {/* Quick Scrollable Tab Strip for Mobile/Tablet */}
+        <div className="flex items-center gap-1.5 px-4 pb-2.5 overflow-x-auto no-scrollbar">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
+                  isActive
+                    ? 'bg-[#18181B] text-white shadow-sm'
+                    : 'bg-[#FAF9F8] text-[#52525B] border border-[#E7E5E4] hover:text-[#18181B]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{item.label}</span>
+                {item.badge && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
+                      isActive ? 'bg-white/20 text-white' : item.badgeStyle
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Mobile / Tablet Slide-over Navigation Drawer */}
+      {mobileNavOpen && (
+        <div className="xl:hidden fixed inset-0 z-50 flex">
+          <div
+            className="fixed inset-0 bg-black/35 backdrop-blur-[1px]"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative w-72 max-w-[85vw] bg-white h-full border-r border-[#E7E5E4] px-5 py-6 overflow-y-auto shadow-2xl z-10">
+            {renderNavigationRail(() => setMobileNavOpen(false))}
+          </aside>
+        </div>
+      )}
+
+      {/* =====================================================================
+          COLUMN 1: DESKTOP LEFT NAVIGATION & TRUEFORGE RUNTIME RAIL (xl+)
+      ===================================================================== */}
+      <aside className="hidden xl:flex xl:w-[252px] xl:sticky xl:top-0 xl:h-screen bg-white border-r border-[#E7E5E4] px-5 py-6 flex-col justify-between shrink-0 overflow-y-auto">
+        {renderNavigationRail()}
       </aside>
 
       {/* =====================================================================
           COLUMN 2: CENTER OPERATIONAL & ANALYTICAL WORKSPACE
       ===================================================================== */}
-      <main className="flex-1 min-w-0 px-6 lg:px-9 py-7 overflow-y-auto">
+      <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 lg:py-7">
         {/* Top Toast Notification */}
         {banner && (
           <div
-            className={`mb-5 px-4 py-3 rounded-2xl border flex items-center justify-between text-xs shadow-sm ${
+            className={`mb-5 px-4 py-3 rounded-2xl border flex items-start sm:items-center justify-between gap-3 text-xs shadow-sm transition-all ${
               banner.tone === 'error'
                 ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#BE123C]'
                 : banner.tone === 'success'
                 ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
-                : 'bg-white border-[#EBEAE8] text-[#18181B]'
+                : 'bg-white border-[#E7E5E4] text-[#18181B]'
             }`}
           >
-            <div>
-              <span className="font-bold mr-2">{banner.title}:</span>
-              <span>{banner.detail}</span>
+            <div className="flex items-start sm:items-center gap-2.5">
+              {banner.tone === 'error' ? (
+                <XCircle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+              ) : banner.tone === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+              ) : (
+                <Info className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0 text-[#4F46E5]" />
+              )}
+              <div>
+                <span className="font-bold mr-1.5">{banner.title}:</span>
+                <span>{banner.detail}</span>
+              </div>
             </div>
-            <button onClick={() => setBanner(null)} className="font-semibold opacity-70 hover:opacity-100">
+            <button
+              onClick={() => setBanner(null)}
+              className="font-semibold opacity-70 hover:opacity-100 shrink-0"
+            >
               Dismiss
             </button>
           </div>
         )}
 
         {/* Top Header Bar */}
-        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-7">
+        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-[#18181B]">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#18181B]">
               {activeTab === 'overview' && 'Overview'}
               {activeTab === 'copilot' && 'Agent Copilot'}
               {activeTab === 'approvals' && 'Approvals Queue'}
@@ -1219,25 +1444,29 @@ export default function App() {
               {activeTab === 'rbac' && 'RBAC Matrix'}
               {activeTab === 'runtime' && 'TrueForge Runtime & SKILL.md'}
             </h1>
-            <p className="text-[13px] text-[#71717A] mt-0.5">
-              Welcome back, {currentUser.firstName} 👋 · Session:{' '}
-              <span className="font-medium text-[#52525B]">{currentUser.sessionLabel}</span>
+            <p className="text-[13px] text-[#71717A] mt-0.5 flex flex-wrap items-center gap-1.5">
+              <span>Welcome back, {currentUser.firstName} 👋</span>
+              <span>·</span>
+              <span>Session:</span>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-white border border-[#E7E5E4] text-[11px] font-semibold text-[#18181B]">
+                {currentUser.sessionLabel}
+              </span>
             </p>
           </div>
 
           {/* Right Header Controls: + New Access Request + Live Search + Alert Bell */}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             <button
               onClick={() => setActiveTab('copilot')}
-              className="px-4 py-2.5 rounded-full bg-white hover:bg-[#F4F4F5] border border-[#E4E4E7] text-xs font-semibold text-[#18181B] shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex items-center gap-2 transition-all"
+              className="px-4 py-2 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white text-xs font-semibold shadow-sm flex items-center gap-2 transition-all"
             >
-              <Plus className="w-3.5 h-3.5 text-[#4F46E5]" />
+              <Plus className="w-3.5 h-3.5 text-[#A5B4FC]" />
               <span>New Access Request</span>
             </button>
 
             {/* Instant Enter-Key & Live Dropdown Search */}
-            <div className="relative w-full sm:w-64">
-              <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-full bg-white border border-[#E4E4E7] focus-within:border-[#4F46E5] shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+            <div className="relative flex-1 sm:flex-initial sm:w-64 min-w-[200px]">
+              <div className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-white border border-[#E4E4E7] focus-within:border-[#4F46E5] focus-within:ring-2 focus-within:ring-[#4F46E5]/10 shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-all">
                 <Search className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
                 <input
                   type="text"
@@ -1261,7 +1490,7 @@ export default function App() {
 
               {/* Instant Live Search Popover */}
               {searchFocused && searchQuery.trim() && (
-                <div className="absolute right-0 mt-2 w-80 bg-white border border-[#EBEAE8] rounded-2xl shadow-lg p-3 z-30">
+                <div className="absolute left-0 sm:left-auto sm:right-0 mt-2 w-full sm:w-80 bg-white border border-[#E7E5E4] rounded-2xl shadow-xl p-3 z-40">
                   <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#A1A1AA] px-2 mb-1.5">
                     Policies ({matchedPolicies.length}) · Press Enter for Vault
                   </div>
@@ -1316,7 +1545,7 @@ export default function App() {
             <button
               onClick={() => setActiveTab('approvals')}
               title="View Pending Checkpoints"
-              className="relative w-9 h-9 rounded-full bg-white border border-[#E4E4E7] flex items-center justify-center text-[#52525B] hover:text-[#18181B]"
+              className="relative w-9 h-9 rounded-full bg-white border border-[#E4E4E7] hover:border-[#D4D4D8] flex items-center justify-center text-[#52525B] hover:text-[#18181B] transition-colors shrink-0"
             >
               <Bell className="w-4 h-4" />
               {pendingCount > 0 && (
@@ -1332,12 +1561,12 @@ export default function App() {
         {activeTab === 'overview' && (
           <div className="space-y-6">
             {/* Row 1: Four Spacious KPI Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4 gap-4 sm:gap-5">
               {/* KPI 1: Governance Compliance Ring */}
-              <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-5 shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
+              <div className="bg-white border border-[#E7E5E4] hover:border-[#D6D3D1] rounded-[20px] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] transition-all">
                 <div className="text-xs font-medium text-[#71717A] mb-3.5">Governance Compliance</div>
                 <div className="flex items-center gap-4">
-                  <div className="relative w-14 h-14 flex items-center justify-center">
+                  <div className="relative w-14 h-14 flex items-center justify-center shrink-0">
                     <svg className="w-14 h-14 -rotate-90" viewBox="0 0 56 56">
                       <circle cx="28" cy="28" r="22" fill="none" stroke="#F4F4F5" strokeWidth="5" />
                       <circle
@@ -1351,13 +1580,13 @@ export default function App() {
                         strokeDasharray={`${0.96 * 2 * Math.PI * 22} ${2 * Math.PI * 22}`}
                       />
                     </svg>
-                    <span className="absolute text-sm font-bold text-[#18181B]">96</span>
+                    <span className="absolute text-sm font-bold tabular-nums text-[#18181B]">96</span>
                   </div>
                   <div>
-                    <div className="text-xl font-bold text-[#18181B]">
+                    <div className="text-xl font-bold tabular-nums text-[#18181B]">
                       96<span className="text-xs font-normal text-[#A1A1AA]">/100</span>
                     </div>
-                    <div className="text-[11px] font-bold tracking-wider text-[#10B981] mt-0.5">
+                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[10px] font-bold tracking-wider text-[#059669] mt-1">
                       OPTIMAL
                     </div>
                   </div>
@@ -1365,12 +1594,14 @@ export default function App() {
               </div>
 
               {/* KPI 2: Blocked Violations */}
-              <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-5 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col justify-between">
+              <div className="bg-white border border-[#E7E5E4] hover:border-[#D6D3D1] rounded-[20px] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col justify-between transition-all">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-[#71717A]">Blocked Violations</span>
-                  <AlertTriangle className="w-4 h-4 text-[#F43F5E]" />
+                  <div className="w-7 h-7 rounded-lg bg-[#FFF1F2] flex items-center justify-center">
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#F43F5E]" />
+                  </div>
                 </div>
-                <div className="text-3xl font-bold text-[#F43F5E] my-2">{blockedCount}</div>
+                <div className="text-3xl font-bold tabular-nums text-[#F43F5E] my-2">{blockedCount}</div>
                 <button
                   onClick={() => {
                     setLogFilter('BLOCKED');
@@ -1384,13 +1615,15 @@ export default function App() {
               </div>
 
               {/* KPI 3: Auto-Scoped Requests */}
-              <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-5 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col justify-between">
+              <div className="bg-white border border-[#E7E5E4] hover:border-[#D6D3D1] rounded-[20px] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col justify-between transition-all">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-[#71717A]">Auto-Scoped Requests</span>
-                  <Heart className="w-4 h-4 text-[#10B981]" />
+                  <div className="w-7 h-7 rounded-lg bg-[#ECFDF5] flex items-center justify-center">
+                    <Heart className="w-3.5 h-3.5 text-[#10B981]" />
+                  </div>
                 </div>
                 <div className="flex items-center gap-3 my-2">
-                  <span className="text-3xl font-bold text-[#10B981]">{provisionedCount}</span>
+                  <span className="text-3xl font-bold tabular-nums text-[#10B981]">{provisionedCount}</span>
                   <div className="flex -space-x-1.5">
                     <span className="w-5 h-5 rounded-full bg-[#A7F3D0] border-2 border-white" />
                     <span className="w-5 h-5 rounded-full bg-[#6EE7B7] border-2 border-white" />
@@ -1405,15 +1638,17 @@ export default function App() {
               </div>
 
               {/* KPI 4: Pending Checkpoints */}
-              <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-5 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col justify-between">
+              <div className="bg-white border border-[#E7E5E4] hover:border-[#D6D3D1] rounded-[20px] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col justify-between transition-all">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-[#71717A]">Pending Checkpoints</span>
-                  <Clock className="w-4 h-4 text-[#F59E0B]" />
+                  <div className="w-7 h-7 rounded-lg bg-[#FFFBEB] flex items-center justify-center">
+                    <Clock className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  </div>
                 </div>
-                <div className="text-3xl font-bold text-[#F59E0B] my-2">{pendingCount}</div>
+                <div className="text-3xl font-bold tabular-nums text-[#F59E0B] my-2">{pendingCount}</div>
                 <button
                   onClick={() => setActiveTab('approvals')}
-                  className="text-xs font-semibold text-[#F59E0B] hover:underline flex items-center gap-1 w-fit"
+                  className="text-xs font-semibold text-[#D97706] hover:underline flex items-center gap-1 w-fit"
                 >
                   <span>Review</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -1423,16 +1658,16 @@ export default function App() {
 
             {/* Row 2: Approval Priority Card with Daytona Sandbox Diff & Closed-Loop JIT Timer */}
             {priorityReq && (
-              <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-6 shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
+              <div className="bg-white border border-[#E7E5E4] rounded-[20px] p-5 sm:p-6 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)]">
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <h2 className="text-base font-bold text-[#18181B]">Approval Priority</h2>
                     {priorityReq.sandboxDiff && (
                       <button
                         onClick={() => setShowSandboxDiff((v) => !v)}
-                        className="px-2.5 py-1 rounded-full bg-[#EEF2FF] text-[#4F46E5] text-[11px] font-semibold flex items-center gap-1"
+                        className="px-2.5 py-1 rounded-full bg-[#EEF2FF] hover:bg-[#E0E7FF] border border-[#C7D2FE]/60 text-[#4F46E5] text-[11px] font-semibold flex items-center gap-1.5 transition-colors"
                       >
-                        <Terminal className="w-3 h-3" />
+                        <Terminal className="w-3 h-3 shrink-0" />
                         <span>
                           Daytona Sandbox: Risk {priorityReq.sandboxDiff.riskBefore} →{' '}
                           {priorityReq.sandboxDiff.riskAfter}
@@ -1441,7 +1676,7 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="px-3 py-1.5 rounded-xl bg-[#FAF9F8] border border-[#EBEAE8] text-xs text-[#71717A] flex items-center gap-1.5">
+                  <div className="px-3 py-1.5 rounded-xl bg-[#FAF9F8] border border-[#E7E5E4] text-xs text-[#71717A] flex items-center gap-1.5">
                     <span>Sort by:</span>
                     <strong className="text-[#18181B]">Urgency</strong>
                     <ChevronDown className="w-3.5 h-3.5" />
@@ -1449,16 +1684,16 @@ export default function App() {
                 </div>
 
                 {/* Inner Elevated Row */}
-                <div className="border border-[#F4F4F5] rounded-2xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                <div className="bg-[#FAF9F8]/60 border border-[#E7E5E4] rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   {/* Left: Requester Info */}
-                  <div className="flex items-center gap-3.5">
+                  <div className="flex items-center gap-3.5 min-w-0">
                     <div
-                      className={`w-11 h-11 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${priorityReq.requesterAvatarBg}`}
+                      className={`w-11 h-11 rounded-full flex items-center justify-center font-bold text-xs shrink-0 shadow-sm ${priorityReq.requesterAvatarBg}`}
                     >
                       {priorityReq.requesterInitials}
                     </div>
-                    <div>
-                      <div className="font-bold text-sm text-[#18181B]">
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-[#18181B] truncate">
                         {priorityReq.requesterName}
                       </div>
                       <div className="flex flex-wrap items-center gap-2 mt-1">
@@ -1467,27 +1702,43 @@ export default function App() {
                         >
                           {priorityReq.badgeText}
                         </span>
-                        <span className="text-xs text-[#71717A]">{priorityReq.tool}</span>
+                        <span className="text-xs text-[#52525B] truncate">{priorityReq.tool}</span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Center: Smooth SVG Sparkline & Elapsed Metric */}
-                  <div className="flex items-center gap-6">
-                    <svg className="w-24 h-8" viewBox="0 0 96 32">
-                      <path
-                        d="M 4 24 Q 24 22, 42 15 T 92 6"
-                        fill="none"
-                        stroke="#10B981"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                      />
-                    </svg>
+                  {/* Center: Dynamic SVG Sparkline & Elapsed Metric */}
+                  <div className="flex items-center justify-between sm:justify-start gap-6">
+                    {prioritySparkline && (
+                      <svg className="w-24 h-8 shrink-0" viewBox="0 0 96 32">
+                        <defs>
+                          <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#10B981" stopOpacity="0.22" />
+                            <stop offset="100%" stopColor="#10B981" stopOpacity="0" />
+                          </linearGradient>
+                        </defs>
+                        <path d={prioritySparkline.area} fill="url(#sparkFill)" />
+                        <path
+                          d={prioritySparkline.line}
+                          fill="none"
+                          stroke="#10B981"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <circle
+                          cx={prioritySparkline.last[0]}
+                          cy={prioritySparkline.last[1]}
+                          r="2.5"
+                          fill="#10B981"
+                        />
+                      </svg>
+                    )}
                     <div className="w-28">
-                      <div className="text-center text-xs font-bold text-[#18181B] mb-1">
+                      <div className="text-center text-xs font-bold tabular-nums text-[#18181B] mb-1">
                         {priorityReq.elapsed}
                       </div>
-                      <div className="w-full h-1.5 rounded-full bg-[#F4F4F5] overflow-hidden">
+                      <div className="w-full h-1.5 rounded-full bg-[#E4E4E7] overflow-hidden">
                         <div
                           className="h-full rounded-full bg-[#10B981]"
                           style={{ width: `${priorityReq.progressPct}%` }}
@@ -1498,22 +1749,22 @@ export default function App() {
 
                   {/* Right: Date + Action Button + Evidence Pack */}
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="text-xs text-[#71717A] hidden sm:inline">
+                    <span className="text-xs text-[#71717A]">
                       Requested: {priorityReq.requestedDate}
                     </span>
 
                     {priorityReq.status === 'PAUSED' ? (
                       <button
                         onClick={() => handleDecision(priorityReq.id, 'APPROVE')}
-                        className="px-4 py-2 rounded-xl bg-white hover:bg-[#F4F4F5] border border-[#E4E4E7] text-xs font-semibold text-[#18181B] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all"
+                        className="px-4 py-2 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-xs font-semibold shadow-sm transition-all"
                       >
                         {currentUser.systemRole === 'EMPLOYEE'
                           ? 'Awaiting Sign-Off'
                           : 'Approve Access'}
                       </button>
                     ) : priorityReq.status === 'PROVISIONED' && priorityReq.isJit ? (
-                      <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-1.5 rounded-xl bg-[#EEF2FF] text-[#4F46E5] font-mono text-[11px] font-semibold flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2.5 py-1.5 rounded-xl bg-[#EEF2FF] text-[#4F46E5] font-mono tabular-nums text-[11px] font-semibold flex items-center gap-1.5">
                           <Clock className="w-3.5 h-3.5" />
                           <span>TTL {formatTtl(priorityReq.ttlSeconds)}</span>
                         </span>
@@ -1537,7 +1788,7 @@ export default function App() {
                     <button
                       onClick={() => setEvidenceModalItem(priorityReq)}
                       title="Export SOC2 / ISO-27001 Evidence Packet"
-                      className="p-2 rounded-xl bg-[#FAF9F8] hover:bg-[#F4F4F5] border border-[#EBEAE8] text-[#71717A] hover:text-[#18181B]"
+                      className="p-2 rounded-xl bg-white hover:bg-[#F4F4F5] border border-[#E4E4E7] text-[#71717A] hover:text-[#18181B] transition-colors"
                     >
                       <ArrowUpRight className="w-4 h-4" />
                     </button>
@@ -1547,27 +1798,29 @@ export default function App() {
                 {/* Collapsible Daytona Sandbox Policy Diff & Cross-Run Memory Strip */}
                 {showSandboxDiff && priorityReq.sandboxDiff && (
                   <div className="mt-4 pt-4 border-t border-[#F4F4F5] grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                    <div className="p-3 rounded-xl bg-[#FFF1F2]/60 border border-[#FECDD3]/60">
+                    <div className="p-3 rounded-xl bg-[#FFF1F2]/70 border border-[#FECDD3]/70">
                       <div className="text-[10.5px] font-bold uppercase text-[#E11D48] mb-1">
                         Requested Scope (Raw)
                       </div>
-                      <div className="font-mono text-[11px] text-[#18181B]">
+                      <div className="font-mono text-[11px] text-[#18181B] break-words">
                         {priorityReq.sandboxDiff.requestedPolicy}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#ECFDF5]/60 border border-[#A7F3D0]/60">
+                    <div className="p-3 rounded-xl bg-[#ECFDF5]/70 border border-[#A7F3D0]/70">
                       <div className="text-[10.5px] font-bold uppercase text-[#059669] mb-1">
                         Daytona Auto-Downscoped
                       </div>
-                      <div className="font-mono text-[11px] text-[#18181B]">
+                      <div className="font-mono text-[11px] text-[#18181B] break-words">
                         {priorityReq.sandboxDiff.downscopedPolicy}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#FAF9F8] border border-[#EBEAE8]">
+                    <div className="p-3 rounded-xl bg-[#FAF9F8] border border-[#E7E5E4]">
                       <div className="text-[10.5px] font-bold uppercase text-[#4F46E5] mb-1">
                         Cross-Run Memory Insight
                       </div>
-                      <div className="text-[11px] text-[#52525B]">{priorityReq.memoryInsight}</div>
+                      <div className="text-[11px] text-[#52525B] leading-relaxed">
+                        {priorityReq.memoryInsight}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1575,50 +1828,70 @@ export default function App() {
             )}
 
             {/* Row 3: Three Analytical Graphs */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-2 2xl:grid-cols-3 gap-5">
               {/* Chart 1: Weekly Access Volume (Dual-Bar Vertical Chart) */}
-              <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-5 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col justify-between">
-                <div className="flex items-center justify-between mb-4">
+              <div className="bg-white border border-[#E7E5E4] rounded-[20px] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col justify-between">
+                <div className="flex items-center justify-between mb-4 gap-2">
                   <span className="text-[11px] font-bold tracking-wider uppercase text-[#52525B]">
                     Weekly Access Volume
                   </span>
-                  {hoveredDay && (
-                    <span className="text-[11px] font-semibold text-[#4F46E5]">
+                  {hoveredDay ? (
+                    <span className="text-[11px] font-semibold tabular-nums px-2 py-0.5 rounded-full bg-[#EEF2FF] text-[#4F46E5]">
                       {hoveredDay.day}: {hoveredDay.approved} / {hoveredDay.checks}
                     </span>
+                  ) : (
+                    <span className="text-[10.5px] text-[#A1A1AA]">Hover bars</span>
                   )}
                 </div>
 
-                <div className="relative h-44 flex items-end justify-between gap-2 pt-4 pb-2 pl-7 pr-1">
-                  {/* Y-axis ticks */}
-                  <div className="absolute left-0 top-3 bottom-6 flex flex-col justify-between text-[10px] text-[#A1A1AA]">
-                    <span>100</span>
-                    <span>75</span>
-                    <span>50</span>
-                    <span>25</span>
-                    <span>0</span>
+                <div className="relative h-44 flex items-end justify-between gap-1.5 sm:gap-2 pt-4 pb-2 pl-7 pr-1">
+                  {/* Y-axis ticks + subtle horizontal guide lines */}
+                  <div className="absolute inset-x-0 top-3 bottom-6 pl-7 flex flex-col justify-between pointer-events-none">
+                    {[100, 75, 50, 25, 0].map((tick) => (
+                      <div key={tick} className="relative flex items-center">
+                        <span className="absolute -left-7 text-[10px] tabular-nums text-[#A1A1AA]">
+                          {tick}
+                        </span>
+                        <div className="w-full border-b border-dashed border-[#F4F4F5]" />
+                      </div>
+                    ))}
                   </div>
 
-                  {WEEKLY_DATA.map((d) => (
-                    <div
-                      key={d.day}
-                      onMouseEnter={() => setHoveredDay(d)}
-                      onMouseLeave={() => setHoveredDay(null)}
-                      className="flex-1 flex flex-col items-center gap-2 cursor-pointer"
-                    >
-                      <div className="h-32 flex items-end gap-1">
-                        <div
-                          className="w-2.5 rounded-t-full bg-[#F43F5E] transition-all duration-300"
-                          style={{ height: `${d.approved}%` }}
-                        />
-                        <div
-                          className="w-2.5 rounded-t-full bg-[#7C3AED] transition-all duration-300"
-                          style={{ height: `${d.checks}%` }}
-                        />
+                  {WEEKLY_DATA.map((d) => {
+                    const isHovered = hoveredDay?.day === d.day;
+                    return (
+                      <div
+                        key={d.day}
+                        onMouseEnter={() => setHoveredDay(d)}
+                        onMouseLeave={() => setHoveredDay(null)}
+                        className={`relative z-10 flex-1 flex flex-col items-center gap-2 cursor-pointer rounded-lg py-0.5 transition-colors ${
+                          isHovered ? 'bg-[#FAF9F8]' : ''
+                        }`}
+                      >
+                        <div className="h-32 flex items-end gap-1">
+                          <div
+                            className={`w-2.5 rounded-t-full bg-[#F43F5E] transition-all duration-300 ${
+                              isHovered ? 'brightness-110 scale-y-105 origin-bottom' : ''
+                            }`}
+                            style={{ height: `${d.approved}%` }}
+                          />
+                          <div
+                            className={`w-2.5 rounded-t-full bg-[#7C3AED] transition-all duration-300 ${
+                              isHovered ? 'brightness-110 scale-y-105 origin-bottom' : ''
+                            }`}
+                            style={{ height: `${d.checks}%` }}
+                          />
+                        </div>
+                        <span
+                          className={`text-[10.5px] ${
+                            isHovered ? 'font-bold text-[#18181B]' : 'text-[#71717A]'
+                          }`}
+                        >
+                          {d.day}
+                        </span>
                       </div>
-                      <span className="text-[10.5px] text-[#71717A]">{d.day}</span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <div className="flex items-center justify-center gap-5 pt-2 text-[11px] text-[#52525B]">
@@ -1634,12 +1907,19 @@ export default function App() {
               </div>
 
               {/* Chart 2: Request Outcomes (Segmented Donut Chart) */}
-              <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-5 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col justify-between">
-                <div className="text-[11px] font-bold tracking-wider uppercase text-[#52525B] mb-3">
-                  Request Outcomes
+              <div className="bg-white border border-[#E7E5E4] rounded-[20px] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col justify-between">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-[11px] font-bold tracking-wider uppercase text-[#52525B]">
+                    Request Outcomes
+                  </span>
+                  {hoveredOutcome && (
+                    <span className="text-[11px] font-semibold tabular-nums text-[#52525B]">
+                      {Math.round((hoveredOutcome.count / Math.max(1, totalOutcomeCount)) * 100)}%
+                    </span>
+                  )}
                 </div>
 
-                <div className="flex items-center justify-around gap-3 my-2">
+                <div className="flex flex-wrap items-center justify-around gap-4 my-2">
                   <div className="relative w-28 h-28 flex items-center justify-center shrink-0">
                     <svg className="w-28 h-28 -rotate-90" viewBox="0 0 100 100">
                       {donutSegments.map((seg) => (
@@ -1650,30 +1930,40 @@ export default function App() {
                           r="38"
                           fill="none"
                           stroke={seg.color}
-                          strokeWidth="12"
+                          strokeWidth={hoveredOutcome?.label === seg.label ? '14' : '12'}
                           strokeDasharray={seg.strokeDasharray}
                           strokeDashoffset={seg.strokeDashoffset}
+                          className="transition-all duration-200 cursor-pointer"
+                          onMouseEnter={() => setHoveredOutcome(seg)}
+                          onMouseLeave={() => setHoveredOutcome(null)}
                         />
                       ))}
                     </svg>
-                    <div className="absolute text-center">
-                      <div className="text-lg font-bold text-[#18181B] leading-none">
-                        {totalOutcomeCount}
+                    <div className="absolute text-center pointer-events-none">
+                      <div className="text-lg font-bold tabular-nums text-[#18181B] leading-none">
+                        {hoveredOutcome ? hoveredOutcome.count : totalOutcomeCount}
                       </div>
-                      <div className="text-[9px] font-bold tracking-wider text-[#A1A1AA] mt-1">
-                        TOTAL
+                      <div className="text-[9px] font-bold tracking-wider text-[#A1A1AA] mt-1 uppercase">
+                        {hoveredOutcome ? hoveredOutcome.label.split(' ')[0] : 'TOTAL'}
                       </div>
                     </div>
                   </div>
 
                   <div className="space-y-2 text-xs">
                     {donutSegments.map((seg) => (
-                      <div key={seg.label} className="flex items-center gap-2">
+                      <div
+                        key={seg.label}
+                        onMouseEnter={() => setHoveredOutcome(seg)}
+                        onMouseLeave={() => setHoveredOutcome(null)}
+                        className={`flex items-center gap-2 px-2 py-0.5 rounded-lg cursor-pointer transition-colors ${
+                          hoveredOutcome?.label === seg.label ? 'bg-[#FAF9F8]' : ''
+                        }`}
+                      >
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: seg.color }}
                         />
-                        <span className="font-semibold text-[#18181B]">
+                        <span className="font-semibold tabular-nums text-[#18181B]">
                           {seg.label} ({seg.count})
                         </span>
                       </div>
@@ -1687,7 +1977,7 @@ export default function App() {
               </div>
 
               {/* Chart 3: RBAC Governance Map (Interactive SVG Topology) */}
-              <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-5 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col justify-between">
+              <div className="bg-white border border-[#E7E5E4] rounded-[20px] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col justify-between md:col-span-2 lg:col-span-1 xl:col-span-2 2xl:col-span-1">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-bold tracking-wider uppercase text-[#52525B]">
                     RBAC Governance Map
@@ -1697,14 +1987,17 @@ export default function App() {
 
                 <svg className="w-full h-40" viewBox="0 0 260 150">
                   {/* Connecting Edges */}
-                  <line x1="65" y1="42" x2="130" y2="75" stroke="#E4E4E7" strokeWidth="1.5" strokeDasharray="3 3" />
+                  <line x1="65" y1="42" x2="130" y2="75" stroke="#D4D4D8" strokeWidth="1.5" strokeDasharray="3 3" />
                   <line x1="195" y1="38" x2="130" y2="75" stroke="#F43F5E" strokeWidth="1.5" />
                   <line x1="80" y1="115" x2="130" y2="75" stroke="#10B981" strokeWidth="1.5" />
                   <line x1="195" y1="112" x2="130" y2="75" stroke="#7C3AED" strokeWidth="1.5" />
 
                   {/* Node: Aarav (L2) */}
                   <g onClick={() => setSelectedRbacNode('aarav')} className="cursor-pointer">
-                    <circle cx="65" cy="42" r="14" fill="#F4F4F5" stroke="#D4D4D8" strokeWidth="1.5" />
+                    {selectedRbacNode === 'aarav' && (
+                      <circle cx="65" cy="42" r="18" fill="none" stroke="#71717A" strokeWidth="1.5" strokeDasharray="2 2" />
+                    )}
+                    <circle cx="65" cy="42" r="14" fill="#F4F4F5" stroke="#A1A1AA" strokeWidth="1.5" />
                     <text x="65" y="68" textAnchor="middle" fontSize="9.5" fill="#52525B" fontWeight="600">
                       Aarav (L2)
                     </text>
@@ -1712,6 +2005,9 @@ export default function App() {
 
                   {/* Node: Priya (L3) */}
                   <g onClick={() => setSelectedRbacNode('priya')} className="cursor-pointer">
+                    {selectedRbacNode === 'priya' && (
+                      <circle cx="195" cy="38" r="18" fill="none" stroke="#F43F5E" strokeWidth="1.5" strokeDasharray="2 2" />
+                    )}
                     <circle cx="195" cy="38" r="14" fill="#FFE4E6" stroke="#F43F5E" strokeWidth="1.5" />
                     <text x="195" y="64" textAnchor="middle" fontSize="9.5" fill="#52525B" fontWeight="600">
                       Priya (L3)
@@ -1720,6 +2016,9 @@ export default function App() {
 
                   {/* Node: Okta SCIM */}
                   <g onClick={() => setSelectedRbacNode('okta')} className="cursor-pointer">
+                    {selectedRbacNode === 'okta' && (
+                      <circle cx="80" cy="115" r="18" fill="none" stroke="#10B981" strokeWidth="1.5" strokeDasharray="2 2" />
+                    )}
                     <circle cx="80" cy="115" r="14" fill="#D1FAE5" stroke="#10B981" strokeWidth="1.5" />
                     <text x="80" y="140" textAnchor="middle" fontSize="9.5" fill="#52525B" fontWeight="600">
                       Okta SCIM
@@ -1728,6 +2027,9 @@ export default function App() {
 
                   {/* Node: Vikram (L5) */}
                   <g onClick={() => setSelectedRbacNode('vikram')} className="cursor-pointer">
+                    {selectedRbacNode === 'vikram' && (
+                      <circle cx="195" cy="112" r="18" fill="none" stroke="#7C3AED" strokeWidth="1.5" strokeDasharray="2 2" />
+                    )}
                     <circle cx="195" cy="112" r="14" fill="#EDE9FE" stroke="#7C3AED" strokeWidth="1.5" />
                     <text x="195" y="137" textAnchor="middle" fontSize="9.5" fill="#52525B" fontWeight="600">
                       Vikram (L5)
@@ -1736,6 +2038,9 @@ export default function App() {
 
                   {/* Center Hub: Relay */}
                   <g onClick={() => setSelectedRbacNode('relayguard')} className="cursor-pointer">
+                    {selectedRbacNode === 'relayguard' && (
+                      <circle cx="130" cy="75" r="24" fill="none" stroke="#BE123C" strokeWidth="1.5" strokeDasharray="2 2" />
+                    )}
                     <circle cx="130" cy="75" r="20" fill="#FFFFFF" stroke="#BE123C" strokeWidth="2.5" />
                     <text x="130" y="78" textAnchor="middle" fontSize="10.5" fill="#18181B" fontWeight="700">
                       Relay
@@ -1743,7 +2048,7 @@ export default function App() {
                   </g>
                 </svg>
 
-                <div className="text-center text-[11px] text-[#71717A]">
+                <div className="text-center text-[11px] text-[#52525B] bg-[#FAF9F8] border border-[#E7E5E4] rounded-xl px-3 py-1.5">
                   {selectedRbacNode === 'aarav' && 'Aarav (L2): Can submit requests; cannot approve.'}
                   {selectedRbacNode === 'priya' && 'Priya (L3): Approves team SaaS under POL-IT-104.'}
                   {selectedRbacNode === 'vikram' && 'Vikram (L5): Approves Prod JIT-24H under POL-JIT-208.'}
@@ -1759,7 +2064,7 @@ export default function App() {
             VIEW 2: AGENT COPILOT (MULTI-AGENT + SANDBOX + FAILURE DRILLS)
         =================================================================== */}
         {activeTab === 'copilot' && (
-          <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-6 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col gap-5">
+          <div className="bg-white border border-[#E7E5E4] rounded-[20px] p-4 sm:p-6 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col gap-5">
             {/* Scenario & Failure Drill Quick Pills */}
             <div className="pb-4 border-b border-[#F4F4F5]">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[#71717A] mb-2.5">
@@ -1788,13 +2093,13 @@ export default function App() {
             </div>
 
             {/* Conversation Stream */}
-            <div className="space-y-4 max-h-[520px] overflow-y-auto pr-1">
+            <div className="space-y-4 max-h-[54vh] sm:max-h-[520px] overflow-y-auto pr-1">
               {messages.map((msg) => (
                 <div
                   key={msg.id}
                   className={`flex flex-col ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
                 >
-                  <div className="flex items-center gap-2 mb-1.5 text-[11px] text-[#71717A]">
+                  <div className="flex flex-wrap items-center gap-2 mb-1.5 text-[11px] text-[#71717A]">
                     <span className="font-bold text-[#18181B]">
                       {msg.sender === 'user' ? currentUser.name : 'RelayGuard Copilot'}
                     </span>
@@ -1809,15 +2114,17 @@ export default function App() {
                   <div
                     className={`w-full max-w-3xl rounded-2xl p-4 text-[13.5px] leading-relaxed border ${
                       msg.sender === 'user'
-                        ? 'bg-[#EEF2FF]/60 border-[#C7D2FE] text-[#18181B]'
-                        : 'bg-[#FAF9F8] border-[#EBEAE8] text-[#18181B]'
+                        ? 'bg-[#EEF2FF]/70 border-[#C7D2FE] text-[#18181B]'
+                        : 'bg-[#FAF9F8] border-[#E7E5E4] text-[#18181B]'
                     }`}
                   >
-                    <div className="whitespace-pre-line">{msg.text}</div>
+                    <div className="whitespace-pre-line break-words">
+                      {renderFormattedText(msg.text)}
+                    </div>
 
                     {/* Sub-Agent Handoff & Context Compaction Strip */}
                     {msg.subAgents && (
-                      <div className="mt-3.5 pt-3 border-t border-[#EBEAE8]">
+                      <div className="mt-3.5 pt-3 border-t border-[#E7E5E4]">
                         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                           <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#52525B] flex items-center gap-1.5">
                             <Cpu className="w-3.5 h-3.5 text-[#4F46E5]" />
@@ -1833,7 +2140,7 @@ export default function App() {
                           {msg.subAgents.map((sa, idx) => (
                             <div
                               key={idx}
-                              className="p-2.5 rounded-xl bg-white border border-[#EBEAE8] text-[11.5px]"
+                              className="p-2.5 rounded-xl bg-white border border-[#E7E5E4] text-[11.5px]"
                             >
                               <div className="font-bold text-[#18181B]">
                                 {idx + 1}. {sa.name}
@@ -1847,26 +2154,26 @@ export default function App() {
 
                     {/* Daytona Sandbox Diff + Memory Banner */}
                     {msg.sandboxDiff && (
-                      <div className="mt-3 p-3 rounded-xl bg-white border border-[#EBEAE8] text-xs space-y-1.5">
-                        <div className="flex items-center justify-between">
+                      <div className="mt-3 p-3 rounded-xl bg-white border border-[#E7E5E4] text-xs space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-bold text-[#059669]">
                             Daytona Least-Privilege Policy Diff (Risk {msg.sandboxDiff.riskBefore} →{' '}
                             {msg.sandboxDiff.riskAfter})
                           </span>
                           <span className="text-[10.5px] text-[#71717A]">{msg.sandboxDiff.runtime}</span>
                         </div>
-                        <div className="font-mono text-[11px] text-[#52525B]">
+                        <div className="font-mono text-[11px] text-[#52525B] break-words">
                           - Requested: {msg.sandboxDiff.requestedPolicy}
                         </div>
-                        <div className="font-mono text-[11px] text-[#059669] font-semibold">
+                        <div className="font-mono text-[11px] text-[#059669] font-semibold break-words">
                           + Scoped: {msg.sandboxDiff.downscopedPolicy}
                         </div>
                       </div>
                     )}
 
                     {msg.memoryNote && (
-                      <div className="mt-2.5 px-3 py-2 rounded-xl bg-[#EEF2FF]/70 border border-[#C7D2FE]/70 text-[11.5px] text-[#3730A3] flex items-center gap-2">
-                        <Database className="w-3.5 h-3.5 shrink-0" />
+                      <div className="mt-2.5 px-3 py-2 rounded-xl bg-[#EEF2FF]/70 border border-[#C7D2FE]/70 text-[11.5px] text-[#3730A3] flex items-start sm:items-center gap-2">
+                        <Database className="w-3.5 h-3.5 shrink-0 mt-0.5 sm:mt-0" />
                         <span>{msg.memoryNote}</span>
                       </div>
                     )}
@@ -1877,7 +2184,7 @@ export default function App() {
                         {msg.tools.map((t, i) => (
                           <span
                             key={i}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border break-all ${
                               t.state === 'ok'
                                 ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
                                 : t.state === 'paused'
@@ -1896,12 +2203,12 @@ export default function App() {
                       const linkedReq = requests.find((r) => r.id === msg.requestCardId);
                       if (!linkedReq || linkedReq.status !== 'PAUSED') return null;
                       return (
-                        <div className="mt-3.5 pt-3 border-t border-[#EBEAE8] flex flex-wrap items-center justify-between gap-2">
+                        <div className="mt-3.5 pt-3 border-t border-[#E7E5E4] flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs text-[#71717A]">
                             Checkpoint <strong>{linkedReq.id}</strong> awaiting{' '}
                             <strong>{linkedReq.approverRoleLabel}</strong>
                           </span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               onClick={() => handleDecision(linkedReq.id, 'APPROVE')}
                               className="px-3.5 py-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-xs font-semibold"
@@ -1930,18 +2237,18 @@ export default function App() {
                 e.preventDefault();
                 processUserPrompt(chatInput);
               }}
-              className="flex items-center gap-3 pt-2 border-t border-[#F4F4F5]"
+              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 pt-2 border-t border-[#F4F4F5]"
             >
               <input
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder="Ask for software access, Prod AWS S3 JIT, or test a policy guardrail..."
-                className="flex-1 px-4 py-3 rounded-2xl bg-[#FAF9F8] border border-[#E4E4E7] focus:border-[#4F46E5] text-sm outline-none"
+                className="flex-1 px-4 py-3 rounded-2xl bg-[#FAF9F8] border border-[#E4E4E7] focus:border-[#4F46E5] focus:bg-white text-sm outline-none transition-colors"
               />
               <button
                 type="submit"
-                className="px-5 py-3 rounded-2xl bg-[#18181B] hover:bg-[#27272A] text-white text-xs font-semibold flex items-center gap-2"
+                className="px-5 py-3 rounded-2xl bg-[#18181B] hover:bg-[#27272A] text-white text-xs font-semibold flex items-center justify-center gap-2 shrink-0"
               >
                 <span>Run Agent</span>
                 <Send className="w-3.5 h-3.5" />
@@ -1962,9 +2269,9 @@ export default function App() {
               return (
                 <div
                   key={req.id}
-                  className="bg-white border border-[#EBEAE8] rounded-[20px] p-5 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  className="bg-white border border-[#E7E5E4] hover:border-[#D6D3D1] rounded-[20px] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-all"
                 >
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-[#4F46E5]">{req.id}</span>
                       <span className="font-bold text-base text-[#18181B]">{req.tool}</span>
@@ -1983,9 +2290,9 @@ export default function App() {
                       </span>
                       <span className="text-xs text-[#71717A]">Policy: {req.policyId}</span>
                     </div>
-                    <div className="text-xs text-[#52525B]">
+                    <div className="text-xs text-[#52525B] break-words">
                       Requester: <strong>{req.requesterName}</strong> ({req.requesterDept}) · Scope:{' '}
-                      <code className="bg-[#FAF9F8] px-1.5 py-0.5 rounded border border-[#EBEAE8]">
+                      <code className="bg-[#FAF9F8] px-1.5 py-0.5 rounded border border-[#E7E5E4] break-all">
                         {req.scope}
                       </code>
                     </div>
@@ -1996,10 +2303,10 @@ export default function App() {
                   </div>
 
                   {isPaused ? (
-                    <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                       <button
                         onClick={() => handleDecision(req.id, 'APPROVE')}
-                        className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 ${
+                        className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
                           canApprove
                             ? 'bg-[#18181B] hover:bg-[#27272A] text-white'
                             : 'bg-[#F4F4F5] text-[#71717A] border border-[#E4E4E7]'
@@ -2010,22 +2317,23 @@ export default function App() {
                       </button>
                       <button
                         onClick={() => handleDecision(req.id, 'REJECT')}
-                        className="px-4 py-2 rounded-xl bg-white hover:bg-[#FFF1F2] border border-[#E4E4E7] text-xs font-semibold text-[#E11D48]"
+                        className="px-4 py-2 rounded-xl bg-white hover:bg-[#FFF1F2] border border-[#E4E4E7] text-xs font-semibold text-[#E11D48] flex items-center gap-1.5"
                       >
-                        Reject
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Reject</span>
                       </button>
                       <button
                         onClick={() => setEvidenceModalItem(req)}
-                        className="px-3 py-2 rounded-xl bg-[#FAF9F8] border border-[#EBEAE8] text-xs font-semibold text-[#52525B]"
+                        className="px-3 py-2 rounded-xl bg-[#FAF9F8] hover:bg-[#F4F4F5] border border-[#E7E5E4] text-xs font-semibold text-[#52525B]"
                       >
                         Evidence
                       </button>
                     </div>
                   ) : (
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-[#71717A]">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-[#71717A] shrink-0">
                       {req.status === 'PROVISIONED' && req.isJit && (
                         <>
-                          <span className="px-2.5 py-1.5 rounded-xl bg-[#EEF2FF] text-[#4F46E5] font-mono text-[11px] font-semibold">
+                          <span className="px-2.5 py-1.5 rounded-xl bg-[#EEF2FF] text-[#4F46E5] font-mono tabular-nums text-[11px] font-semibold">
                             TTL {formatTtl(req.ttlSeconds)}
                           </span>
                           <button
@@ -2041,7 +2349,7 @@ export default function App() {
                       </span>
                       <button
                         onClick={() => setEvidenceModalItem(req)}
-                        className="px-3 py-1.5 rounded-xl bg-[#FAF9F8] hover:bg-[#EEF2FF] border border-[#EBEAE8] text-[#4F46E5] font-semibold flex items-center gap-1.5"
+                        className="px-3 py-1.5 rounded-xl bg-[#FAF9F8] hover:bg-[#EEF2FF] border border-[#E7E5E4] text-[#4F46E5] font-semibold flex items-center gap-1.5"
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Evidence Pack</span>
@@ -2062,10 +2370,10 @@ export default function App() {
             {(searchQuery.trim() ? matchedPolicies : POLICIES).map((pol) => (
               <div
                 key={pol.id}
-                className="bg-white border border-[#EBEAE8] rounded-[20px] p-6 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col justify-between"
+                className="bg-white border border-[#E7E5E4] hover:border-[#D6D3D1] rounded-[20px] p-5 sm:p-6 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col justify-between transition-all"
               >
                 <div>
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <span className="px-3 py-1 rounded-full bg-[#EEF2FF] text-[#4F46E5] font-mono text-xs font-bold">
                       {pol.id}
                     </span>
@@ -2074,7 +2382,7 @@ export default function App() {
                   <h3 className="text-base font-bold text-[#18181B] mb-2">{pol.title}</h3>
                   <p className="text-xs text-[#52525B] leading-relaxed">{pol.summary}</p>
                 </div>
-                <div className="mt-5 pt-3.5 border-t border-[#F4F4F5] flex items-center justify-between text-xs">
+                <div className="mt-5 pt-3.5 border-t border-[#F4F4F5] flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-[#71717A]">
                     Authority: <strong className="text-[#18181B]">{pol.approverLabel}</strong>
                   </span>
@@ -2089,12 +2397,12 @@ export default function App() {
             VIEW 5: AUDIT LEDGER (IMMUTABLE ACTIVITY LOG)
         =================================================================== */}
         {activeTab === 'audit' && (
-          <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-6 shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
+          <div className="bg-white border border-[#E7E5E4] rounded-[20px] p-5 sm:p-6 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)]">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
               <div className="text-sm font-bold text-[#18181B]">
                 Immutable Governance & Provisioning Ledger
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {['ALL', 'PAUSED', 'APPROVED', 'REVOKED', 'BLOCKED'].map((f) => (
                   <button
                     key={f}
@@ -2102,7 +2410,7 @@ export default function App() {
                     className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
                       logFilter === f
                         ? 'bg-[#18181B] text-white'
-                        : 'bg-[#FAF9F8] text-[#71717A] hover:text-[#18181B] border border-[#EBEAE8]'
+                        : 'bg-[#FAF9F8] text-[#71717A] hover:text-[#18181B] border border-[#E7E5E4]'
                     }`}
                   >
                     {f}
@@ -2124,9 +2432,9 @@ export default function App() {
                 .map((log) => (
                   <div
                     key={log.id}
-                    className="p-4 rounded-2xl bg-[#FAF9F8] border border-[#EBEAE8] flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    className="p-4 rounded-2xl bg-[#FAF9F8] border border-[#E7E5E4] flex flex-col md:flex-row md:items-center justify-between gap-3"
                   >
-                    <div className="space-y-1">
+                    <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-xs font-bold text-[#18181B]">{log.id}</span>
                         <span className="font-mono text-[11px] text-[#71717A]">({log.traceId})</span>
@@ -2135,14 +2443,14 @@ export default function App() {
                         </span>
                         <span className="text-xs font-bold text-[#18181B]">{log.target}</span>
                       </div>
-                      <p className="text-xs text-[#52525B]">{log.detail}</p>
+                      <p className="text-xs text-[#52525B] break-words">{log.detail}</p>
                       <div className="text-[11px] text-[#71717A]">
                         Actor: <strong>{log.actor}</strong> ({log.role}) · {log.timestamp}
                       </div>
                     </div>
 
                     <span
-                      className={`px-3 py-1 rounded-full text-xs font-semibold w-fit ${
+                      className={`px-3 py-1 rounded-full text-xs font-semibold w-fit shrink-0 ${
                         log.outcome === 'APPROVED' ||
                         log.outcome === 'SCOPED' ||
                         log.outcome === 'RECOVERED'
@@ -2167,52 +2475,61 @@ export default function App() {
         =================================================================== */}
         {activeTab === 'rbac' && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {PERSONAS.map((p) => (
-              <div
-                key={p.id}
-                className="bg-white border border-[#EBEAE8] rounded-[20px] p-6 shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <div
-                      className={`w-11 h-11 rounded-full flex items-center justify-center font-bold text-sm ${p.bgPastel}`}
-                    >
-                      {p.initials}
-                    </div>
-                    <span className="px-3 py-1 rounded-full bg-[#FAF9F8] border border-[#EBEAE8] text-xs font-bold">
-                      Clearance L{p.clearance}
-                    </span>
-                  </div>
-                  <h3 className="text-base font-bold text-[#18181B]">{p.name}</h3>
-                  <div className="text-xs text-[#71717A] mb-4">
-                    {p.roleTitle} · {p.department}
-                  </div>
-                  <div className="space-y-2 text-xs text-[#52525B]">
-                    <div>
-                      <strong>Can Request:</strong> Yes (with policy grounding)
-                    </div>
-                    <div>
-                      <strong>Approval Authority:</strong>{' '}
-                      {p.clearance >= 5
-                        ? 'All Requests (L3 SaaS & L5 Prod JIT)'
-                        : p.clearance >= 3
-                        ? 'Team SaaS Requests (POL-IT-104)'
-                        : 'None (Read & Request Only)'}
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => {
-                    setCurrentUserId(p.id);
-                    triggerBanner(`Switched Session to ${p.name}`, `Active role: ${p.sessionLabel}`, 'info');
-                  }}
-                  className="mt-6 w-full py-2.5 rounded-xl bg-[#FAF9F8] hover:bg-[#18181B] hover:text-white border border-[#E4E4E7] text-xs font-semibold transition-colors"
+            {PERSONAS.map((p) => {
+              const isCurrent = currentUser.id === p.id;
+              return (
+                <div
+                  key={p.id}
+                  className={`bg-white border rounded-[20px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)] flex flex-col justify-between transition-all ${
+                    isCurrent ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/15' : 'border-[#E7E5E4]'
+                  }`}
                 >
-                  {currentUser.id === p.id ? 'Active Session' : `Switch to ${p.firstName}`}
-                </button>
-              </div>
-            ))}
+                  <div>
+                    <div className="flex items-center justify-between mb-4">
+                      <div
+                        className={`w-11 h-11 rounded-full flex items-center justify-center font-bold text-sm ${p.bgPastel}`}
+                      >
+                        {p.initials}
+                      </div>
+                      <span className="px-3 py-1 rounded-full bg-[#FAF9F8] border border-[#E7E5E4] text-xs font-bold">
+                        Clearance L{p.clearance}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-bold text-[#18181B]">{p.name}</h3>
+                    <div className="text-xs text-[#71717A] mb-4">
+                      {p.roleTitle} · {p.department}
+                    </div>
+                    <div className="space-y-2 text-xs text-[#52525B]">
+                      <div>
+                        <strong>Can Request:</strong> Yes (with policy grounding)
+                      </div>
+                      <div>
+                        <strong>Approval Authority:</strong>{' '}
+                        {p.clearance >= 5
+                          ? 'All Requests (L3 SaaS & L5 Prod JIT)'
+                          : p.clearance >= 3
+                          ? 'Team SaaS Requests (POL-IT-104)'
+                          : 'None (Read & Request Only)'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      setCurrentUserId(p.id);
+                      triggerBanner(`Switched Session to ${p.name}`, `Active role: ${p.sessionLabel}`, 'info');
+                    }}
+                    className={`mt-6 w-full py-2.5 rounded-xl text-xs font-semibold transition-colors ${
+                      isCurrent
+                        ? 'bg-[#18181B] text-white'
+                        : 'bg-[#FAF9F8] hover:bg-[#18181B] hover:text-white border border-[#E4E4E7] text-[#18181B]'
+                    }`}
+                  >
+                    {isCurrent ? 'Active Session' : `Switch to ${p.firstName}`}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -2226,11 +2543,11 @@ export default function App() {
               {MCP_SERVERS.map((srv) => (
                 <div
                   key={srv.id}
-                  className="bg-white border border-[#EBEAE8] rounded-[20px] p-5 shadow-[0_2px_10px_rgba(0,0,0,0.02)]"
+                  className="bg-white border border-[#E7E5E4] rounded-[20px] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)]"
                 >
-                  <div className="flex items-center justify-between mb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <span className="font-mono text-xs font-bold text-[#18181B]">{srv.name}</span>
-                    <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#059669] text-[10px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#059669] text-[10px] font-bold tabular-nums">
                       {srv.status} · {srv.latency}
                     </span>
                   </div>
@@ -2239,13 +2556,13 @@ export default function App() {
                     {srv.tools.map((tool) => (
                       <span
                         key={tool}
-                        className="px-2 py-0.5 rounded bg-[#FAF9F8] border border-[#EBEAE8] font-mono text-[10.5px] text-[#4F46E5]"
+                        className="px-2 py-0.5 rounded bg-[#FAF9F8] border border-[#E7E5E4] font-mono text-[10.5px] text-[#4F46E5]"
                       >
                         {tool}()
                       </span>
                     ))}
                   </div>
-                  <div className="text-[11px] text-[#52525B] bg-[#FAF9F8] p-2.5 rounded-xl border border-[#EBEAE8]">
+                  <div className="text-[11px] text-[#52525B] bg-[#FAF9F8] p-2.5 rounded-xl border border-[#E7E5E4]">
                     {srv.fallback}
                   </div>
                 </div>
@@ -2253,17 +2570,17 @@ export default function App() {
             </div>
 
             {/* SKILL.md Specification Card */}
-            <div className="bg-white border border-[#EBEAE8] rounded-[20px] p-6 shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
-              <div className="flex items-center justify-between mb-3">
+            <div className="bg-white border border-[#E7E5E4] rounded-[20px] p-5 sm:p-6 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(24,24,27,0.06)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div className="flex items-center gap-2">
                   <FileText className="w-4 h-4 text-[#4F46E5]" />
                   <h3 className="text-sm font-bold text-[#18181B]">
-                    Custom TrueForge Skill Definition (`access-governance/SKILL.md`)
+                    Custom TrueForge Skill Definition (<code className="font-mono text-xs">access-governance/SKILL.md</code>)
                   </h3>
                 </div>
                 <span className="text-xs text-[#71717A]">MIT Open-Source Harness</span>
               </div>
-              <pre className="p-4 rounded-2xl bg-[#FAF9F8] border border-[#EBEAE8] font-mono text-xs text-[#18181B] overflow-x-auto leading-relaxed">
+              <pre className="p-4 rounded-2xl bg-[#FAF9F8] border border-[#E7E5E4] font-mono text-xs text-[#18181B] overflow-x-auto leading-relaxed whitespace-pre-wrap break-words">
                 {SKILL_MD_CONTENT}
               </pre>
             </div>
@@ -2274,129 +2591,109 @@ export default function App() {
       {/* =====================================================================
           COLUMN 3: RIGHT PERSONA SWITCHER, AI POLICY INSIGHTS & QUICK SCENARIOS
       ===================================================================== */}
-      <aside className="w-full lg:w-[296px] bg-white border-t lg:border-t-0 lg:border-l border-[#EBEAE8] px-5 py-6 flex flex-col justify-between shrink-0">
-        <div className="space-y-7">
-          {/* Top-Right RBAC Persona Switcher (AS / PN / VD) */}
-          <div className="flex items-center justify-end gap-3">
+      <aside className="w-full xl:w-[296px] xl:sticky xl:top-0 xl:h-screen xl:overflow-y-auto bg-white border-t xl:border-t-0 xl:border-l border-[#E7E5E4] px-4 sm:px-5 py-6 flex flex-col justify-between shrink-0">
+        <div className="space-y-6">
+          {/* Desktop Top-Right RBAC Persona Switcher (AS / PN / VD) */}
+          <div className="hidden xl:flex items-center justify-between gap-3">
             <button
               onClick={() => setActiveTab('audit')}
-              className="w-9 h-9 rounded-full hover:bg-[#FAF9F8] flex items-center justify-center text-[#52525B]"
+              title="Open Audit Ledger"
+              className="w-9 h-9 rounded-full hover:bg-[#FAF9F8] border border-transparent hover:border-[#E7E5E4] flex items-center justify-center text-[#52525B] transition-colors"
             >
               <Bell className="w-4 h-4" />
             </button>
 
-            <div className="flex items-center gap-1.5 bg-[#FAF9F8] p-1 rounded-full border border-[#EBEAE8]">
-              {PERSONAS.map((persona) => {
-                const selected = persona.id === currentUserId;
-                return (
-                  <button
-                    key={persona.id}
-                    onClick={() => {
-                      setCurrentUserId(persona.id);
-                      triggerBanner(
-                        `Active Persona: ${persona.name}`,
-                        `${persona.sessionLabel} (Clearance L${persona.clearance})`,
-                        'info'
-                      );
-                    }}
-                    title={`${persona.name} — ${persona.sessionLabel}`}
-                    className={`w-8 h-8 rounded-full text-xs font-bold flex items-center justify-center transition-all ${
-                      persona.bgPastel
-                    } ${selected ? `ring-2 ring-offset-1 ${persona.ringColor}` : 'opacity-75 hover:opacity-100'}`}
-                  >
-                    {persona.initials}
-                  </button>
-                );
-              })}
-            </div>
+            {renderPersonaSwitcher(false)}
           </div>
 
-          {/* AI Policy Insights */}
-          <div>
-            <div className="flex items-center gap-2 mb-4">
-              <h2 className="text-base font-bold text-[#18181B]">AI Policy Insights</h2>
-              <Sparkles className="w-4 h-4 text-[#4F46E5]" />
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-1 gap-6">
+            {/* AI Policy Insights */}
+            <div>
+              <div className="flex items-center gap-2 mb-3.5">
+                <h2 className="text-base font-bold text-[#18181B]">AI Policy Insights</h2>
+                <Sparkles className="w-4 h-4 text-[#4F46E5]" />
+              </div>
+
+              <div className="space-y-3">
+                <div className="p-4 rounded-2xl bg-[#FAF9F8] border border-[#E7E5E4] text-xs leading-relaxed text-[#52525B]">
+                  Access turnaround dropped <strong className="text-[#4F46E5]">42%</strong> this week via automated RBAC & Daytona sandbox pre-checks.
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[#FAF9F8] border border-[#E7E5E4] text-xs leading-relaxed text-[#52525B]">
+                  <strong className="text-[#18181B]">
+                    {pendingCount} production S3 request{pendingCount === 1 ? '' : 's'}
+                  </strong>{' '}
+                  {pendingCount > 0
+                    ? 'paused awaiting L5 IT Admin sign-off.'
+                    : 'provisioned with active 24h JIT auto-revocation.'}
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[#FFFDF7] border border-[#FDE68A] text-xs leading-relaxed text-[#78350F]">
+                  <strong>{blockedCount} policy violations</strong> blocked automatically under{' '}
+                  <strong>POL-SEC-402</strong> & <strong>POL-RBAC-001</strong>.
+                </div>
+
+                <button
+                  onClick={() => setActiveTab('audit')}
+                  className="w-full py-2.5 rounded-xl bg-white hover:bg-[#FAF9F8] border border-[#E4E4E7] text-xs font-semibold text-[#18181B] transition-colors"
+                >
+                  View All Audit Logs
+                </button>
+              </div>
             </div>
 
-            <div className="space-y-3">
-              <div className="p-4 rounded-2xl bg-white border border-[#EBEAE8] shadow-[0_2px_8px_rgba(0,0,0,0.02)] text-xs leading-relaxed text-[#52525B]">
-                Access turnaround dropped <strong className="text-[#4F46E5]">42%</strong> this week via automated RBAC & Daytona sandbox pre-checks.
+            {/* Quick Scenarios */}
+            <div>
+              <h2 className="text-base font-bold text-[#18181B] mb-3.5">Quick Scenarios</h2>
+              <div className="space-y-2.5">
+                <button
+                  onClick={() => {
+                    setActiveTab('copilot');
+                    processUserPrompt('I need Figma Pro Enterprise access for Q4 UI work.');
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-white hover:bg-[#FAF9F8] border border-[#E7E5E4] hover:border-[#C7D2FE] shadow-[0_1px_3px_rgba(0,0,0,0.02)] flex items-center gap-3 text-left transition-all"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-[#EEF2FF] text-[#4F46E5] flex items-center justify-center shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#18181B]">Request Figma Pro</div>
+                    <div className="text-[11px] text-[#71717A]">Standard L3 workflow</div>
+                  </div>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setActiveTab('copilot');
+                    processUserPrompt('Requesting temporary Prod AWS S3 access for INC-412 debugging.');
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-white hover:bg-[#FAF9F8] border border-[#E7E5E4] hover:border-[#A7F3D0] shadow-[0_1px_3px_rgba(0,0,0,0.02)] flex items-center gap-3 text-left transition-all"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0">
+                    <Clock className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#18181B]">Request Prod AWS S3</div>
+                    <div className="text-[11px] text-[#71717A]">High-priv JIT-24H pause</div>
+                  </div>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setActiveTab('copilot');
+                    processUserPrompt('Connect Sora-X AI assistant to our workspace.');
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-white hover:bg-[#FAF9F8] border border-[#E7E5E4] hover:border-[#FDE68A] shadow-[0_1px_3px_rgba(0,0,0,0.02)] flex items-center gap-3 text-left transition-all"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-[#FFFBEB] text-[#D97706] flex items-center justify-center shrink-0">
+                    <Shield className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#18181B]">Test Blocked AI</div>
+                    <div className="text-[11px] text-[#71717A]">POL-SEC-402 guardrail</div>
+                  </div>
+                </button>
               </div>
-
-              <div className="p-4 rounded-2xl bg-white border border-[#EBEAE8] shadow-[0_2px_8px_rgba(0,0,0,0.02)] text-xs leading-relaxed text-[#52525B]">
-                <strong className="text-[#18181B]">
-                  {pendingCount} production S3 request{pendingCount === 1 ? '' : 's'}
-                </strong>{' '}
-                {pendingCount > 0
-                  ? 'paused awaiting L5 IT Admin sign-off.'
-                  : 'provisioned with active 24h JIT auto-revocation.'}
-              </div>
-
-              <div className="p-4 rounded-2xl bg-[#FFFDF7] border border-[#FDE68A] text-xs leading-relaxed text-[#78350F]">
-                <strong>{blockedCount} policy violations</strong> blocked automatically under{' '}
-                <strong>POL-SEC-402</strong> & <strong>POL-RBAC-001</strong>.
-              </div>
-
-              <button
-                onClick={() => setActiveTab('audit')}
-                className="w-full py-2.5 rounded-xl bg-white hover:bg-[#FAF9F8] border border-[#E4E4E7] text-xs font-semibold text-[#18181B] transition-colors"
-              >
-                View All Audit Logs
-              </button>
-            </div>
-          </div>
-
-          {/* Quick Scenarios */}
-          <div>
-            <h2 className="text-base font-bold text-[#18181B] mb-3.5">Quick Scenarios</h2>
-            <div className="space-y-2.5">
-              <button
-                onClick={() => {
-                  setActiveTab('copilot');
-                  processUserPrompt('I need Figma Pro Enterprise access for Q4 UI work.');
-                }}
-                className="w-full p-3.5 rounded-2xl bg-white hover:bg-[#FAF9F8] border border-[#EBEAE8] shadow-[0_2px_8px_rgba(0,0,0,0.02)] flex items-center gap-3 text-left transition-all"
-              >
-                <div className="w-9 h-9 rounded-xl bg-[#EEF2FF] text-[#4F46E5] flex items-center justify-center shrink-0">
-                  <FileText className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold text-[#18181B]">Request Figma Pro</div>
-                  <div className="text-[11px] text-[#71717A]">Standard L3 workflow</div>
-                </div>
-              </button>
-
-              <button
-                onClick={() => {
-                  setActiveTab('copilot');
-                  processUserPrompt('Requesting temporary Prod AWS S3 access for INC-412 debugging.');
-                }}
-                className="w-full p-3.5 rounded-2xl bg-white hover:bg-[#FAF9F8] border border-[#EBEAE8] shadow-[0_2px_8px_rgba(0,0,0,0.02)] flex items-center gap-3 text-left transition-all"
-              >
-                <div className="w-9 h-9 rounded-xl bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0">
-                  <Clock className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold text-[#18181B]">Request Prod AWS S3</div>
-                  <div className="text-[11px] text-[#71717A]">High-priv JIT-24H pause</div>
-                </div>
-              </button>
-
-              <button
-                onClick={() => {
-                  setActiveTab('copilot');
-                  processUserPrompt('Connect Sora-X AI assistant to our workspace.');
-                }}
-                className="w-full p-3.5 rounded-2xl bg-white hover:bg-[#FAF9F8] border border-[#EBEAE8] shadow-[0_2px_8px_rgba(0,0,0,0.02)] flex items-center gap-3 text-left transition-all"
-              >
-                <div className="w-9 h-9 rounded-xl bg-[#FFFBEB] text-[#D97706] flex items-center justify-center shrink-0">
-                  <Shield className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold text-[#18181B]">Test Blocked AI</div>
-                  <div className="text-[11px] text-[#71717A]">POL-SEC-402 guardrail</div>
-                </div>
-              </button>
             </div>
           </div>
         </div>
@@ -2406,9 +2703,15 @@ export default function App() {
           MODAL: SOC2 / ISO-27001 COMPLIANCE EVIDENCE PACKET
       ===================================================================== */}
       {evidenceModalItem && (
-        <div className="fixed inset-0 bg-black/30 backdrop-blur-[1px] flex items-center justify-center p-4 z-50">
-          <div className="bg-white border border-[#EBEAE8] rounded-[24px] max-w-lg w-full p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-4">
+        <div
+          className="fixed inset-0 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-4 z-50"
+          onClick={() => setEvidenceModalItem(null)}
+        >
+          <div
+            className="bg-white border border-[#E7E5E4] rounded-[24px] max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 mb-4">
               <div>
                 <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#4F46E5]">
                   SOC2 / ISO-27001 Audit Artifact
@@ -2419,13 +2722,14 @@ export default function App() {
               </div>
               <button
                 onClick={() => setEvidenceModalItem(null)}
-                className="text-xs font-semibold text-[#71717A] hover:text-[#18181B]"
+                className="p-1.5 rounded-lg text-[#71717A] hover:text-[#18181B] hover:bg-[#F4F4F5]"
+                aria-label="Close modal"
               >
-                Close
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-2.5 text-xs bg-[#FAF9F8] p-4 rounded-2xl border border-[#EBEAE8]">
+            <div className="space-y-2.5 text-xs bg-[#FAF9F8] p-4 rounded-2xl border border-[#E7E5E4] break-words">
               <div>
                 <strong>Trace ID:</strong> <code>{evidenceModalItem.traceId}</code>
               </div>
@@ -2448,6 +2752,12 @@ export default function App() {
 
             <div className="mt-5 flex justify-end gap-2.5">
               <button
+                onClick={() => setEvidenceModalItem(null)}
+                className="px-4 py-2 rounded-xl bg-white hover:bg-[#FAF9F8] border border-[#E4E4E7] text-xs font-semibold text-[#52525B]"
+              >
+                Close
+              </button>
+              <button
                 onClick={() => {
                   const blob = new Blob([JSON.stringify(evidenceModalItem, null, 2)], {
                     type: 'application/json'
@@ -2460,7 +2770,7 @@ export default function App() {
                   URL.revokeObjectURL(url);
                   triggerBanner('Evidence JSON Downloaded', `Saved RelayGuard-Evidence-${evidenceModalItem.id}.json`, 'success');
                 }}
-                className="px-4 py-2 rounded-xl bg-[#18181B] text-white text-xs font-semibold flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-xs font-semibold flex items-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download JSON Receipt</span>
